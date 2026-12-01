@@ -87,11 +87,83 @@ function VerdictBadge({ verdict, score }: { verdict: CheckResult["verdict"]; sco
   );
 }
 
-function Metric({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function AnimatedNumber({ value, decimals = 0, suffix = "" }: { value: number; decimals?: number; suffix?: string }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const dur = 700;
+    let raf = 0;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setShown(value * eased);
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
   return (
-    <div className="rounded-2xl border border-neutral-200 bg-white p-4">
+    <>
+      {shown.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}
+      {suffix}
+    </>
+  );
+}
+
+function Reveal({ children, delay = 0, className = "" }: { children: React.ReactNode; delay?: number; className?: string }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { threshold: 0.12 },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  return (
+    <div ref={ref} style={{ transitionDelay: `${delay}ms` }} className={`reveal ${visible ? "reveal-visible" : ""} ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+function ScrollProgress() {
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const h = document.documentElement;
+        const max = h.scrollHeight - h.clientHeight;
+        setW(max > 0 ? (h.scrollTop / max) * 100 : 0);
+      });
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+  return <div className="fixed left-0 top-0 z-20 h-[2px] bg-[#ff2e88]" style={{ width: `${w}%` }} />;
+}
+
+function Metric({ label, value, sub, num, decimals = 0, suffix = "" }: { label: string; value?: string; sub?: string; num?: number; decimals?: number; suffix?: string }) {
+  return (
+    <div className="rounded-2xl border border-neutral-200 bg-white p-4 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(0,0,0,0.07)]">
       <div className="text-xs font-medium text-neutral-500">{label}</div>
-      <div className="mt-1 font-mono text-2xl font-bold tracking-tight text-neutral-900">{value}</div>
+      <div className="mt-1 font-mono text-2xl font-bold tracking-tight text-neutral-900">
+        {num != null ? <AnimatedNumber value={num} decimals={decimals} suffix={suffix} /> : value}
+      </div>
       {sub && <div className="mt-0.5 text-xs text-neutral-400">{sub}</div>}
     </div>
   );
@@ -132,11 +204,11 @@ function ResultCard({ r }: { r: CheckResult }) {
       </div>
 
       <div className="grid grid-cols-2 gap-3 px-6 pb-6 sm:grid-cols-3 sm:px-8">
-        <Metric label="Holders now" value={fmtNum(r.holdersNow)} sub={`Montra says ${r.holdersMontra ?? "—"}`} />
-        <Metric label="Top 10 ex-pool" value={`${r.top10ExPoolSharePct.toFixed(1)}%`} sub="of supply" />
-        <Metric label="Top 5 volume share" value={`${r.top5VolSharePct.toFixed(0)}%`} sub="of all flow" />
-        <Metric label="Round-trip rate" value={`${r.roundTripRatePct.toFixed(0)}%`} sub={`${r.buyers} buyers · ${r.sellers} sellers`} />
-        <Metric label="Early buyers" value={`${r.earlyBuyerPct.toFixed(0)}%`} sub="in first 400 blocks" />
+        <Metric label="Holders now" num={r.holdersNow} sub={`Montra says ${r.holdersMontra ?? "—"}`} />
+        <Metric label="Top 10 ex-pool" num={r.top10ExPoolSharePct} decimals={1} suffix="%" sub="of supply" />
+        <Metric label="Top 5 volume share" num={r.top5VolSharePct} suffix="%" sub="of all flow" />
+        <Metric label="Round-trip rate" num={r.roundTripRatePct} suffix="%" sub={`${r.buyers} buyers · ${r.sellers} sellers`} />
+        <Metric label="Early buyers" num={r.earlyBuyerPct} suffix="%" sub="in first 400 blocks" />
         <Metric
           label="Creator"
           value={r.creatorTradedLaunch ? "DUMPED" : r.creatorBought ? "TRADED" : "CLEAN"}
@@ -162,7 +234,7 @@ function ResultCard({ r }: { r: CheckResult }) {
             </thead>
             <tbody>
               {r.topWallets.map((w) => (
-                <tr key={w.address} className="border-b border-neutral-50 last:border-0">
+                <tr key={w.address} className="border-b border-neutral-50 transition-colors last:border-0 hover:bg-neutral-50">
                   <td className="py-2.5 pr-2 font-mono text-xs">
                     {w.address === r.creator ? (
                       <span className="rounded bg-[#ff2e88]/10 px-1.5 py-0.5 font-bold text-[#ff2e88]">CREATOR</span>
@@ -256,6 +328,7 @@ export default function Home() {
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-neutral-900">
+      <ScrollProgress />
       {/* Nav */}
       <header className="sticky top-0 z-10 border-b border-neutral-100 bg-white/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5">
@@ -266,11 +339,10 @@ export default function Home() {
           <nav className="hidden items-center gap-7 text-sm font-medium text-neutral-500 md:flex">
             <a href="#how" className="hover:text-neutral-900">How it works</a>
             <a href="#signals" className="hover:text-neutral-900">What we check</a>
-            <a href="#case" className="hover:text-neutral-900">Case study</a>
           </nav>
           <a
             href="#check"
-            className="rounded-full bg-black px-4 py-2 text-sm font-semibold text-white transition hover:bg-neutral-800"
+            className="rounded-full bg-black px-4 py-2 text-sm font-semibold text-white transition hover:bg-neutral-800 active:scale-[0.97]"
           >
             Check a coin
           </a>
@@ -280,20 +352,30 @@ export default function Home() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-5">
         {/* Hero */}
         <section id="check" className="scroll-mt-24 pb-10 pt-16 text-center sm:pt-20">
-          <span className="inline-flex items-center gap-2 rounded-full bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-600">
-            <span className="h-2 w-2 rounded-full bg-green-500" />
-            Live on Elysium · reads the chain, not the timeline
-          </span>
-          <h1 className="mx-auto mt-6 max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
-            Is this token bundled?
-          </h1>
-          <p className="mx-auto mt-5 max-w-xl text-lg leading-relaxed text-neutral-500">
-            Paste a contract address. We read every Transfer on Elysium and score the launch —
-            holders, flow, and the creator&apos;s own trades.
-          </p>
+          <Reveal>
+            <span className="inline-flex items-center gap-2 rounded-full bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-600">
+              <span className="h-2 w-2 rounded-full bg-green-500" />
+              Live on Elysium · reads the chain, not the timeline
+            </span>
+          </Reveal>
+          <Reveal delay={80}>
+            <h1 className="mx-auto mt-6 max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
+              Is this token bundled?
+            </h1>
+          </Reveal>
+          <Reveal delay={160}>
+            <p className="mx-auto mt-5 max-w-xl text-lg leading-relaxed text-neutral-500">
+              Paste a contract address. We read every Transfer on Elysium and score the launch —
+              holders, flow, and the creator&apos;s own trades.
+            </p>
+          </Reveal>
 
           {/* Checker card */}
-          <div className="dot-grid mx-auto mt-10 max-w-3xl rounded-3xl border border-neutral-200 p-3 shadow-[0_8px_40px_rgba(0,0,0,0.05)] sm:p-4">
+          <Reveal delay={240}>
+            <div className="dot-grid relative mx-auto mt-10 max-w-3xl rounded-3xl border border-neutral-200 p-3 shadow-[0_8px_40px_rgba(0,0,0,0.05)] sm:p-4">
+              <div className="absolute -right-3 -top-5 rotate-6">
+                <Logo size={44} />
+              </div>
             <div className="rounded-2xl border border-neutral-200 bg-white p-5 text-left sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-bold tracking-tight">Paste a contract address</span>
@@ -311,7 +393,7 @@ export default function Home() {
                 <button
                   onClick={() => run(address)}
                   disabled={loading}
-                  className="h-12 shrink-0 rounded-full bg-black px-7 text-sm font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                  className="h-12 shrink-0 rounded-full bg-black px-7 text-sm font-semibold text-white transition hover:bg-neutral-800 active:scale-[0.97] disabled:opacity-50"
                 >
                   {loading ? "Scanning…" : "Scan"}
                 </button>
@@ -325,7 +407,7 @@ export default function Home() {
                       setAddress(s.address);
                       run(s.address);
                     }}
-                    className="rounded-full border border-neutral-200 bg-neutral-50 px-3 py-1 font-mono font-semibold text-neutral-700 transition hover:border-black hover:text-black"
+                    className="rounded-full border border-neutral-200 bg-neutral-50 px-3 py-1 font-mono font-semibold text-neutral-700 transition hover:border-black hover:text-black active:scale-95"
                   >
                     {s.label}
                   </button>
@@ -341,26 +423,30 @@ export default function Home() {
                 <div className="mt-5 rounded-2xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{error}</div>
               )}
             </div>
-          </div>
+            </div>
+          </Reveal>
 
           {result && <ResultCard r={result} />}
         </section>
 
         {/* 01 How it works */}
         <section id="how" className="scroll-mt-24 border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
-          <p className="font-mono text-sm text-neutral-400">
-            <span className="text-neutral-300">01</span> How it works
-          </p>
-          <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            Paste the address. Read the flow.
-          </h2>
-          <div className="mt-10 grid gap-4 md:grid-cols-3">
-            {[
-              { n: "1", title: "Paste the address", body: "Any token launched on Montra. We find its launch window from Montra or DexScreener metadata — or estimate it from the first Transfer on-chain when both are down." },
-              { n: "2", title: "We read every Transfer", body: "Chunked eth_getLogs from the launch block to latest, straight from the Elysium RPC. Holder map, per-wallet volume, first-buy timing — all from raw logs." },
-              { n: "3", title: "You get a verdict", body: "CLEAN, WATCH or BUNDLED, with a 0–100 score and the exact reasons. Every number on the page traces back to a log you can verify." },
-            ].map((c) => (
-              <div key={c.n} className="rounded-3xl border border-neutral-200 bg-white p-6">
+          <Reveal>
+            <p className="font-mono text-sm text-neutral-400">
+              <span className="text-neutral-300">01</span> How it works
+            </p>
+            <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
+              Paste the address. Read the flow.
+            </h2>
+          </Reveal>
+          <Reveal delay={120}>
+            <div className="mt-10 grid gap-4 md:grid-cols-3">
+              {[
+                { n: "1", title: "Paste the address", body: "Any token launched on Montra. We find its launch window from Montra or DexScreener metadata — or estimate it from the first Transfer on-chain when both are down." },
+                { n: "2", title: "We read every Transfer", body: "Chunked eth_getLogs from the launch block to latest, straight from the Elysium RPC. Holder map, per-wallet volume, first-buy timing — all from raw logs." },
+                { n: "3", title: "You get a verdict", body: "CLEAN, WATCH or BUNDLED, with a 0–100 score and the exact reasons. Every number on the page traces back to a log you can verify." },
+              ].map((c) => (
+                <div key={c.n} className="rounded-3xl border border-neutral-200 bg-white p-6 transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)]">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#ff2e88]/10 font-mono text-lg font-bold text-[#ff2e88]">
                   {c.n}
                 </div>
@@ -368,18 +454,22 @@ export default function Home() {
                 <p className="mt-2 leading-relaxed text-neutral-500">{c.body}</p>
               </div>
             ))}
-          </div>
+            </div>
+          </Reveal>
         </section>
 
         {/* 02 What we check */}
         <section id="signals" className="scroll-mt-24 border-t border-neutral-100 py-20">
-          <p className="font-mono text-sm text-neutral-400">
-            <span className="text-neutral-300">02</span> What we check
-          </p>
-          <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            Eight signals. Zero vibes.
-          </h2>
-          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Reveal>
+            <p className="font-mono text-sm text-neutral-400">
+              <span className="text-neutral-300">02</span> What we check
+            </p>
+            <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
+              Eight signals. Zero vibes.
+            </h2>
+          </Reveal>
+          <Reveal delay={120}>
+            <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[
               { color: "bg-blue-500", title: "Top 10 ex-pool", weight: "20 pts", body: "Share of supply held by the 10 biggest wallets, pool excluded. A bundle hides in plain sight here." },
               { color: "bg-blue-500", title: "Top 5 volume share", weight: "20 pts", body: "How much of all buy + sell flow ran through just 5 wallets. Concentration is the bundle's fingerprint." },
@@ -390,7 +480,7 @@ export default function Home() {
               { color: "bg-neutral-900", title: "Same-block clusters", weight: "10 pts", body: "Most buys landing in one block. Coordinated wallets enter together." },
               { color: "bg-neutral-900", title: "Identical buy sizes", weight: "5 pts", body: "The same amount bought over and over. Humans vary; scripts don't." },
             ].map((c) => (
-              <div key={c.title} className="rounded-3xl border border-neutral-200 bg-white p-6">
+              <div key={c.title} className="rounded-3xl border border-neutral-200 bg-white p-6 transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)]">
                 <div className={`h-2 w-10 rounded-full ${c.color}`} />
                 <div className="mt-4 flex items-baseline justify-between gap-2">
                   <h3 className="text-lg font-bold tracking-tight">{c.title}</h3>
@@ -401,60 +491,17 @@ export default function Home() {
                 <p className="mt-2 text-[15px] leading-relaxed text-neutral-500">{c.body}</p>
               </div>
             ))}
-          </div>
-        </section>
-
-        {/* 03 Case study */}
-        <section id="case" className="scroll-mt-24 border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
-          <p className="font-mono text-sm text-neutral-400">
-            <span className="text-neutral-300">03</span> Case study
-          </p>
-          <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            HYPEBALL looked clean. The flow said bundled.
-          </h2>
-          <p className="mt-4 max-w-2xl text-lg leading-relaxed text-neutral-500">
-            A real hook contract, serious docs, $9.3K of volume in ten minutes — and a holder snapshot that
-            showed nothing wrong. The flow told the truth: the creator bought at the launch block and dumped
-            it, 52 of 54 buyers sold everything, and the top 5 wallets drove 51% of volume.
-          </p>
-          <p className="mt-3 max-w-2xl font-mono text-xs leading-relaxed text-neutral-400">
-            Numbers below are from our manual deep-dive on 1 Dec 2026 — run the check above and the live
-            scan reads the same flow straight from the chain.
-          </p>
-          <div className="mt-8 grid gap-4 sm:grid-cols-4">
-            {[
-              { v: "52 / 54", l: "buyers round-tripped everything" },
-              { v: "51%", l: "of volume from top 5 wallets" },
-              { v: "6.4%", l: "of supply bought by the creator at launch" },
-              { v: "0.14%", l: "largest holder outside the pool" },
-            ].map((s) => (
-              <div key={s.l} className="rounded-3xl border border-neutral-200 bg-white p-6">
-                <div className="font-mono text-3xl font-bold tracking-tight">{s.v}</div>
-                <div className="mt-1.5 text-sm leading-snug text-neutral-500">{s.l}</div>
-              </div>
-            ))}
-          </div>
-          <div className="mt-6">
-            <button
-              onClick={() => {
-                const h = SAMPLES[1];
-                setAddress(h.address);
-                run(h.address);
-                document.getElementById("check")?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className="rounded-full bg-black px-6 py-3 text-sm font-semibold text-white transition hover:bg-neutral-800"
-            >
-              Run the HYPEBALL check yourself
-            </button>
-          </div>
+            </div>
+          </Reveal>
         </section>
 
         {/* Limits */}
         <section className="scroll-mt-24 border-t border-neutral-100 py-20">
-          <div className="grid gap-10 lg:grid-cols-2 lg:items-start">
+          <Reveal>
+            <div className="grid gap-10 lg:grid-cols-2 lg:items-start">
             <div>
               <p className="font-mono text-sm text-neutral-400">
-                <span className="text-neutral-300">04</span> Limits
+                <span className="text-neutral-300">03</span> Limits
               </p>
               <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
                 What it can&apos;t see — yet.
@@ -465,7 +512,7 @@ export default function Home() {
                 <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Scores are evidence, not advice. A CLEAN score doesn&apos;t mean safe — it means no bundle signal in the flow.</li>
               </ul>
             </div>
-            <div className="rounded-3xl border border-neutral-200 bg-white p-6 sm:p-8">
+            <div className="rounded-3xl border border-neutral-200 bg-white p-6 transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] sm:p-8">
               <h3 className="text-lg font-bold tracking-tight">How to read the score</h3>
               <div className="mt-5 space-y-4">
                 {[
@@ -486,20 +533,23 @@ export default function Home() {
                 Every point traces back to a Transfer log you can verify on the Elysium RPC.
               </p>
             </div>
-          </div>
+            </div>
+          </Reveal>
         </section>
 
         {/* Closing */}
         <section className="border-t border-neutral-100 py-20 text-center">
-          <h2 className="mx-auto max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            Before you ape the next launch, read its flow.
-          </h2>
-          <a
-            href="#check"
-            className="mt-8 inline-block rounded-full bg-black px-7 py-3.5 text-sm font-semibold text-white transition hover:bg-neutral-800"
-          >
-            Check a coin
-          </a>
+          <Reveal>
+            <h2 className="mx-auto max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
+              Before you ape the next launch, read its flow.
+            </h2>
+            <a
+              href="#check"
+              className="mt-8 inline-block rounded-full bg-black px-7 py-3.5 text-sm font-semibold text-white transition hover:bg-neutral-800 active:scale-[0.97]"
+            >
+              Check a coin
+            </a>
+          </Reveal>
         </section>
       </main>
 
