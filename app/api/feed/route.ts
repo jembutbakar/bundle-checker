@@ -132,8 +132,17 @@ async function getTrending(): Promise<{ source: Source; items: FeedItem[] }> {
     });
   }
   // Top volume first — GeckoTerminal's trending order is not volume order.
-  items.sort((x, y) => (y.volume24hUsd ?? 0) - (x.volume24hUsd ?? 0));
-  return { source: "geckoterminal", items: items.slice(0, 12) };
+  // Dedupe by token: one token can be the base of several trending pools
+  // (MONTRA showed up 3x) — keep only its highest-volume pool, else the
+  // feed reads like the same duplicate-row bug Gemini's had.
+  const byAddr = new Map<string, FeedItem>();
+  for (const it of items) {
+    const prev = byAddr.get(it.address.toLowerCase());
+    if (!prev || (it.volume24hUsd ?? 0) > (prev.volume24hUsd ?? 0)) byAddr.set(it.address.toLowerCase(), it);
+  }
+  const deduped = [...byAddr.values()];
+  deduped.sort((x, y) => (y.volume24hUsd ?? 0) - (x.volume24hUsd ?? 0));
+  return { source: "geckoterminal", items: deduped.slice(0, 12) };
 }
 
 export async function GET(req: Request) {
