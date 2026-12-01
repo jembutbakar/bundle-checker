@@ -50,6 +50,9 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [flash, setFlash] = useState(false);
+  const [, setTick] = useState(0);
 
   async function load(first = false) {
     if (first) setLoading(true);
@@ -60,6 +63,9 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
       const j = (await res.json()) as { items?: FeedItem[]; source?: string };
       setItems(j.items ?? []);
       setSource(j.source ?? null);
+      setLastUpdated(Date.now());
+      setFlash(true);
+      setTimeout(() => setFlash(false), 1500);
     } catch {
       setError(true);
     } finally {
@@ -70,6 +76,17 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
   useEffect(() => {
     load(true);
   }, []);
+  // Real-time: re-fetch every 30s (server cache is 60s) + tick the
+  // "updated Xs ago" label every 5s so the feed visibly stays live.
+  useEffect(() => {
+    const id = setInterval(() => load(), 30000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 5000);
+    return () => clearInterval(id);
+  }, []);
+  const secsAgo = lastUpdated ? Math.floor((Date.now() - lastUpdated) / 1000) : null;
 
   return (
     <section id="live" className="scroll-mt-24 border-t border-neutral-100 py-16">
@@ -144,8 +161,13 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
           </div>
         )}
         {source && (
-          <p className="mt-3 font-mono text-xs text-neutral-400">
-            Feed via {source === "montra" ? "Montra" : "DexScreener"} · cached 5 min
+          <p className="mt-3 flex items-center gap-2 font-mono text-xs text-neutral-400">
+            <span className="relative flex h-2 w-2">
+              {flash && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-500 opacity-75" />}
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500" />
+            </span>
+            LIVE · Feed via {source === "montra" ? "Montra" : "DexScreener"} · auto-refreshes every 30s
+            {secsAgo != null && ` · updated ${secsAgo}s ago`}
           </p>
         )}
       </Reveal>

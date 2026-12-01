@@ -32,7 +32,7 @@ async function fetchJson(url: string, ms = 8000): Promise<unknown | null> {
 }
 
 export async function GET() {
-  if (cache && Date.now() - cache.at < 5 * 60 * 1000) {
+  if (cache && Date.now() - cache.at < 60 * 1000) {
     return NextResponse.json(cache.data);
   }
 
