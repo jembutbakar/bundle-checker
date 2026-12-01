@@ -45,6 +45,7 @@ interface FeedItem {
 }
 
 function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
+  const [tab, setTab] = useState<"new" | "trending">("new");
   const [items, setItems] = useState<FeedItem[]>([]);
   const [source, setSource] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,12 +55,12 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
   const [flash, setFlash] = useState(false);
   const [, setTick] = useState(0);
 
-  async function load(first = false) {
+  async function load(first = false, t: "new" | "trending" = tab) {
     if (first) setLoading(true);
     else setRefreshing(true);
     setError(false);
     try {
-      const res = await fetch("/api/feed");
+      const res = await fetch(`/api/feed?tab=${t}`);
       const j = (await res.json()) as { items?: FeedItem[]; source?: string };
       setItems(j.items ?? []);
       setSource(j.source ?? null);
@@ -74,14 +75,14 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
     }
   }
   useEffect(() => {
-    load(true);
-  }, []);
+    load(true, tab);
+  }, [tab]);
   // Real-time: re-fetch every 30s (server cache is 60s) + tick the
   // "updated Xs ago" label every 5s so the feed visibly stays live.
   useEffect(() => {
-    const id = setInterval(() => load(), 30000);
+    const id = setInterval(() => load(false, tab), 30000);
     return () => clearInterval(id);
-  }, []);
+  }, [tab]);
   useEffect(() => {
     const id = setInterval(() => setTick((t) => t + 1), 5000);
     return () => clearInterval(id);
@@ -97,19 +98,32 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
               <span className="text-neutral-300">Live</span> on Elysium
             </p>
             <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-              Fresh launches, scored in one tap.
+              What&apos;s moving on Elysium.
             </h2>
             <p className="mt-3 max-w-xl text-lg leading-relaxed text-neutral-500">
-              Newest tokens on Elysium. Tap Check to run the full flow scan — same engine, same verdict.
+              Newest launches and top 24h volume. Tap Check to run the full flow scan — same engine, same verdict.
             </p>
           </div>
           <button
-            onClick={() => load()}
+            onClick={() => load(false, tab)}
             disabled={refreshing}
             className="rounded-full border border-neutral-300 px-4 py-2 text-sm font-semibold transition hover:border-black active:scale-[0.97] disabled:opacity-50"
           >
             {refreshing ? "Refreshing…" : "Refresh"}
           </button>
+        </div>
+        <div className="mt-6 flex gap-2">
+          {(["new", "trending"] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`rounded-full px-4 py-2 text-sm font-semibold transition active:scale-[0.97] ${
+                tab === t ? "bg-black text-white" : "border border-neutral-300 text-neutral-600 hover:border-black"
+              }`}
+            >
+              {t === "new" ? "New launches" : "Top 24h volume"}
+            </button>
+          ))}
         </div>
         {loading ? (
           <div className="mt-8 rounded-3xl border border-neutral-200 p-6 font-mono text-sm text-neutral-400">
@@ -166,7 +180,7 @@ function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
               {flash && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-500 opacity-75" />}
               <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500" />
             </span>
-            LIVE · Feed via {source === "montra" ? "Montra" : "DexScreener"} · auto-refreshes every 30s
+            LIVE · Feed via {source === "montra" ? "Montra" : source === "geckoterminal" ? "GeckoTerminal" : "DexScreener"} · auto-refreshes every 30s
             {secsAgo != null && ` · updated ${secsAgo}s ago`}
           </p>
         )}
@@ -213,6 +227,8 @@ function VerdictBadge({ verdict, score }: { verdict: CheckResult["verdict"]; sco
     WATCH: "WATCH — some bundle smell",
     BUNDLED: "BUNDLED — treat as bundle",
   } as const;
+  const gaugeColor = verdict === "CLEAN" ? "#16a34a" : verdict === "WATCH" ? "#f59e0b" : "#dc2626";
+  const ARC = Math.PI * 80; // semicircle, r=80
   return (
     <div className="flex flex-col items-start gap-3">
       <span className={`rounded-full px-5 py-2 text-lg font-bold tracking-tight ${styles[verdict]}`}>
@@ -223,14 +239,24 @@ function VerdictBadge({ verdict, score }: { verdict: CheckResult["verdict"]; sco
           <span>bundle score</span>
           <span className="font-bold text-neutral-900">{shown} / 100</span>
         </div>
-        <div className="mt-1 h-2.5 w-full overflow-hidden rounded-full bg-neutral-200">
-          <div
-            className={`h-full rounded-full transition-all duration-700 ${
-              verdict === "CLEAN" ? "bg-green-600" : verdict === "WATCH" ? "bg-amber-500" : "bg-red-600"
-            }`}
-            style={{ width: `${score}%` }}
+        <svg viewBox="0 0 200 112" className="mt-1 w-full">
+          <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#e5e5e5" strokeWidth="12" strokeLinecap="round" />
+          <path
+            d="M 20 100 A 80 80 0 0 1 180 100"
+            fill="none"
+            stroke={gaugeColor}
+            strokeWidth="12"
+            strokeLinecap="round"
+            strokeDasharray={`${(ARC * shown) / 100} ${ARC}`}
+            style={{ transition: "stroke-dasharray 0.6s ease-out" }}
           />
-        </div>
+          <text x="100" y="90" textAnchor="middle" fontSize="36" fontWeight="700" fill="#171717" fontFamily="monospace">
+            {shown}
+          </text>
+          <text x="100" y="108" textAnchor="middle" fontSize="11" fill="#a3a3a3" fontFamily="monospace">
+            / 100
+          </text>
+        </svg>
         <div className="mt-1 flex justify-between font-mono text-[10px] text-neutral-400">
           <span>0 clean</span>
           <span>30 watch</span>
@@ -333,6 +359,7 @@ function ResultCard({ r }: { r: CheckResult }) {
             {r.name ?? "Unknown token"} {r.symbol ? <span className="text-neutral-400">· ${r.symbol}</span> : null}
           </h3>
           <span className="font-mono text-xs text-neutral-400">{short(r.address)}</span>
+          <CopyAddr address={r.address} />
         </div>
         <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-xs text-neutral-500">
           <span>MC {fmtUsd(r.marketCapUsd)}</span>
@@ -514,19 +541,125 @@ function ResultCard({ r }: { r: CheckResult }) {
   );
 }
 
+function CopyAddr({ address }: { address: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      onClick={() => {
+        navigator.clipboard?.writeText(address).catch(() => {});
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }}
+      className="rounded-full border border-neutral-200 px-2.5 py-1 font-mono text-[11px] font-semibold text-neutral-500 transition hover:border-black hover:text-black active:scale-95"
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function CompareTable({ a, b }: { a: CheckResult; b: CheckResult }) {
+  const name = (r: CheckResult) => (r.symbol ? `$${r.symbol}` : r.name ?? short(r.address));
+  const diff = a.score - b.score;
+  const winner = diff < 0 ? a : diff > 0 ? b : null;
+  const creatorLabel = (r: CheckResult) => (r.creatorTradedLaunch ? "DUMPED" : r.creatorBought ? "TRADED" : "CLEAN");
+  const creatorRank = (r: CheckResult) => (r.creatorTradedLaunch ? 0 : r.creatorBought ? 1 : 2);
+  const rows: { label: string; av: string; bv: string; better: "a" | "b" | null }[] = [
+    { label: "Bundle score", av: `${a.score} / 100`, bv: `${b.score} / 100`, better: a.score < b.score ? "a" : b.score < a.score ? "b" : null },
+    { label: "Verdict", av: a.verdict, bv: b.verdict, better: a.score < b.score ? "a" : b.score < a.score ? "b" : null },
+    { label: "Top 5 volume", av: `${a.top5VolSharePct.toFixed(0)}%`, bv: `${b.top5VolSharePct.toFixed(0)}%`, better: a.top5VolSharePct < b.top5VolSharePct ? "a" : b.top5VolSharePct < a.top5VolSharePct ? "b" : null },
+    { label: "Round-trip rate", av: `${a.roundTripRatePct.toFixed(0)}%`, bv: `${b.roundTripRatePct.toFixed(0)}%`, better: a.roundTripRatePct < b.roundTripRatePct ? "a" : b.roundTripRatePct < a.roundTripRatePct ? "b" : null },
+    { label: "Holders now", av: fmtNum(a.holdersNow), bv: fmtNum(b.holdersNow), better: a.holdersNow > b.holdersNow ? "a" : b.holdersNow > a.holdersNow ? "b" : null },
+    { label: "Creator", av: creatorLabel(a), bv: creatorLabel(b), better: creatorRank(a) > creatorRank(b) ? "a" : creatorRank(b) > creatorRank(a) ? "b" : null },
+  ];
+  const cell = (v: string, better: boolean) =>
+    better ? (
+      <span className="rounded-full bg-green-50 px-2 py-0.5 font-mono text-xs font-bold text-green-700">{v}</span>
+    ) : (
+      <span className="font-mono text-xs text-neutral-700">{v}</span>
+    );
+  return (
+    <div className="mt-5">
+      <p className="text-sm font-semibold">
+        {winner ? `${name(winner)} looks cleaner by ${Math.abs(diff)} points.` : "Same score — the flow reads the same either way."}
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[420px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-neutral-100 font-mono text-[11px] uppercase tracking-wide text-neutral-400">
+              <th className="pb-2 font-medium">Metric</th>
+              <th className="pb-2 font-medium">{name(a)}</th>
+              <th className="pb-2 font-medium">{name(b)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.label} className="border-b border-neutral-50 last:border-0">
+                <td className="py-2.5 pr-2 text-neutral-500">{r.label}</td>
+                <td className="py-2.5">{cell(r.av, r.better === "a")}</td>
+                <td className="py-2.5">{cell(r.bv, r.better === "b")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 font-mono text-[11px] text-neutral-400">Green = cleaner on that metric. Lower score, lower concentration, lower flip rate wins.</p>
+    </div>
+  );
+}
+
 export default function Home() {
   const [address, setAddress] = useState("");
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(0);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [compareAddress, setCompareAddress] = useState("");
+  const [compareResult, setCompareResult] = useState<CheckResult | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [recent, setRecent] = useState<{ address: string; name: string | null; symbol: string | null; verdict: CheckResult["verdict"]; score: number }[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("bc-recent");
+      if (raw) setRecent(JSON.parse(raw) as typeof recent);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  // "/" focuses the checker input from anywhere on the page.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "/" && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function recordRecent(r: CheckResult) {
+    const entry = { address: r.address, name: r.name, symbol: r.symbol, verdict: r.verdict, score: r.score };
+    setRecent((prev) => {
+      const next = [entry, ...prev.filter((x) => x.address !== r.address)].slice(0, 6);
+      try {
+        localStorage.setItem("bc-recent", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
 
   async function run(addr: string) {
     const a = addr.trim();
@@ -548,11 +681,41 @@ export default function Home() {
       const j = (await res.json()) as CheckResult & { error?: string };
       if (!res.ok) throw new Error(j.error ?? "Scan failed");
       setResult(j);
+      recordRecent(j);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Scan failed — the chain read timed out. Try again.");
     } finally {
       if (timerRef.current) clearInterval(timerRef.current);
       setLoading(false);
+    }
+  }
+
+  async function runCompare(addr: string) {
+    const a = addr.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) {
+      setCompareError("That doesn't look like a contract address (0x + 40 hex chars).");
+      return;
+    }
+    if (result && a.toLowerCase() === result.address) {
+      setCompareError("That's the same token — pick a different one.");
+      return;
+    }
+    setCompareError(null);
+    setCompareResult(null);
+    setComparing(true);
+    try {
+      const res = await fetch("/api/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: a }),
+      });
+      const j = (await res.json()) as CheckResult & { error?: string };
+      if (!res.ok) throw new Error(j.error ?? "Scan failed");
+      setCompareResult(j);
+    } catch (e) {
+      setCompareError(e instanceof Error ? e.message : "Scan failed — the chain read timed out. Try again.");
+    } finally {
+      setComparing(false);
     }
   }
 
@@ -614,10 +777,11 @@ export default function Home() {
               </div>
               <div className="mt-4 flex flex-col gap-3 sm:flex-row">
                 <input
+                  ref={inputRef}
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && !loading && run(address)}
-                  placeholder="0x…"
+                  placeholder="0x… — press / anywhere to focus"
                   spellCheck={false}
                   className="h-12 flex-1 rounded-full border border-neutral-300 bg-white px-5 font-mono text-sm outline-none placeholder:text-neutral-400 focus:border-black focus:ring-2 focus:ring-black/10"
                 />
@@ -657,7 +821,62 @@ export default function Home() {
             </div>
           </Reveal>
 
+          {recent.length > 0 && (
+            <div className="mx-auto mt-6 flex max-w-3xl flex-wrap items-center justify-center gap-2 text-xs">
+              <span className="text-neutral-400">Recent:</span>
+              {recent.map((s) => (
+                <button
+                  key={s.address}
+                  onClick={() => {
+                    setAddress(s.address);
+                    run(s.address);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 font-mono font-semibold text-neutral-700 transition hover:border-black active:scale-95"
+                >
+                  {s.symbol ? `$${s.symbol}` : short(s.address)}
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white ${
+                      s.verdict === "CLEAN" ? "bg-green-600" : s.verdict === "WATCH" ? "bg-amber-500" : "bg-red-600"
+                    }`}
+                  >
+                    {s.score}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {result && <ResultCard r={result} />}
+
+          {result && (
+            <div className="mx-auto mt-6 max-w-3xl rounded-3xl border border-neutral-200 bg-white p-5 text-left shadow-[0_8px_40px_rgba(0,0,0,0.05)] sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-bold tracking-tight">Compare with another token</span>
+                <span className="font-mono text-xs text-neutral-400">same engine, side by side</span>
+              </div>
+              <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                <input
+                  value={compareAddress}
+                  onChange={(e) => setCompareAddress(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && !comparing && runCompare(compareAddress)}
+                  placeholder="0x…"
+                  spellCheck={false}
+                  className="h-12 flex-1 rounded-full border border-neutral-300 bg-white px-5 font-mono text-sm outline-none placeholder:text-neutral-400 focus:border-black focus:ring-2 focus:ring-black/10"
+                />
+                <button
+                  onClick={() => runCompare(compareAddress)}
+                  disabled={comparing}
+                  className="h-12 shrink-0 rounded-full bg-black px-7 text-sm font-semibold text-white transition hover:bg-neutral-800 active:scale-[0.97] disabled:opacity-50"
+                >
+                  {comparing ? "Scanning…" : "Compare"}
+                </button>
+              </div>
+              {compareError && (
+                <div className="mt-4 rounded-2xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{compareError}</div>
+              )}
+              {compareResult && <CompareTable a={result} b={compareResult} />}
+            </div>
+          )}
         </section>
 
         <LiveFeed
