@@ -27,6 +27,20 @@ export interface WalletRow {
   roundTripped: boolean;
 }
 
+export interface TradeRow {
+  block: number;
+  side: "BUY" | "SELL";
+  amountTokens: number;
+  usd: number | null;
+  wallet: string;
+  tag: "CREATOR" | "FLIP-DUMP" | null;
+}
+
+export interface WebsiteCheck {
+  url: string | null;
+  status: "live" | "unreachable" | "none";
+}
+
 export interface CheckResult {
   address: string;
   name: string | null;
@@ -58,6 +72,8 @@ export interface CheckResult {
   freshTop5: number;
   topWallets: WalletRow[];
   firstBuyBuckets: { label: string; count: number }[];
+  trades: TradeRow[];
+  website: WebsiteCheck;
   score: number;
   verdict: "CLEAN" | "WATCH" | "BUNDLED";
   reasons: string[];
@@ -114,6 +130,7 @@ interface DexToken {
   marketCapUsd?: number;
   volume24hUsd?: number;
   pairCreatedAt?: number;
+  websites?: string[];
 }
 
 // DexScreener tracks Elysium (chainId "elysium") — the working fallback now
@@ -135,6 +152,7 @@ async function getDex(address: string): Promise<DexToken | null> {
         fdv?: number;
         volume?: { h24?: number };
         pairCreatedAt?: number;
+        info?: { websites?: { url?: string }[] };
       }[];
     };
     const pair = j.pairs?.find((p) => p.chainId === "elysium") ?? j.pairs?.[0];
@@ -146,9 +164,27 @@ async function getDex(address: string): Promise<DexToken | null> {
       marketCapUsd: pair.marketCap ?? pair.fdv,
       volume24hUsd: pair.volume?.h24,
       pairCreatedAt: pair.pairCreatedAt,
+      websites: pair.info?.websites?.map((w) => w.url).filter((u): u is string => !!u),
     };
   } catch {
     return null;
+  }
+}
+
+// Anti-LARP: does the token's linked website actually load?
+// DexScreener lists the website from the token profile; we probe it once
+// (GET, 5s, body discarded, no credentials). "live" = 2xx, "unreachable" =
+// anything else (incl. bot-walls), "none" = no website listed at all.
+// Display only — never scored: a meme with no site can still be clean.
+async function checkWebsiteLive(url: string): Promise<"live" | "unreachable"> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(url, { signal: ctrl.signal, redirect: "follow" });
+    clearTimeout(t);
+    return res.ok ? "live" : "unreachable";
+  } catch {
+    return "unreachable";
   }
 }
 
@@ -245,6 +281,12 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
   const latest = parseInt(latestHex, 16);
 
   const launchedAt = montra?.launchedAt ?? dex?.pairCreatedAt ?? null;
+  const priceUsd = montra?.priceUsd ?? dex?.priceUsd ?? null;
+  // Kick the website probe off early — it runs while the log scan runs.
+  const websiteUrl = dex?.websites?.[0] ?? null;
+  const websiteStatusPromise: Promise<WebsiteCheck["status"]> = websiteUrl
+    ? checkWebsiteLive(websiteUrl)
+    : Promise.resolve("none");
   let from: number;
   let metaSource: CheckResult["metaSource"] = "estimated";
   if (launchedAt) {
@@ -450,6 +492,44 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
     return { label, count };
   });
 
+  // ---- Trade tape: the most recent pool trades, from the same logs ----
+  // Gemini's Montra X-Ray had a tape and it was genuinely useful — but
+  // theirs sampled recent GeckoTerminal swaps. Ours reads the Transfer
+  // logs the score is built on, so every row traces back to the chain.
+  // USD is an estimate at the CURRENT price, not the trade-time price.
+  const tapeLogs = [...logs]
+    .filter((l) => {
+      const frm = ("0x" + l.topics[1].slice(-40)).toLowerCase();
+      const to = ("0x" + l.topics[2].slice(-40)).toLowerCase();
+      return frm === POOLMGR || to === POOLMGR;
+    })
+    .sort((a, b) => {
+      const ba = parseInt(a.blockNumber, 16);
+      const bb = parseInt(b.blockNumber, 16);
+      if (ba !== bb) return bb - ba;
+      return parseInt(b.logIndex, 16) - parseInt(a.logIndex, 16);
+    })
+    .slice(0, 30);
+  const trades: TradeRow[] = tapeLogs.map((l) => {
+    const frm = ("0x" + l.topics[1].slice(-40)).toLowerCase();
+    const to = ("0x" + l.topics[2].slice(-40)).toLowerCase();
+    const val = Number(BigInt(l.data)) / 1e18;
+    const isBuy = frm === POOLMGR;
+    const wallet = isBuy ? to : frm;
+    const b = buyVol.get(wallet) ?? 0n;
+    const s = sellVol.get(wallet) ?? 0n;
+    const tag: TradeRow["tag"] =
+      creator && wallet === creator ? "CREATOR" : b > 0n && s * 100n >= b * 95n ? "FLIP-DUMP" : null;
+    return {
+      block: parseInt(l.blockNumber, 16),
+      side: isBuy ? "BUY" : "SELL",
+      amountTokens: val,
+      usd: priceUsd != null ? val * priceUsd : null,
+      wallet,
+      tag,
+    };
+  });
+
   // ---- Score: 0 = clean, 100 = bundled ----
   let score = 0;
   score += Math.min(20, top10ExPoolSharePct * 0.8);
@@ -495,7 +575,7 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
     symbol: montra?.symbol ?? dex?.symbol ?? onchain.symbol,
     marketCapUsd: montra?.marketCapUsd ?? dex?.marketCapUsd ?? null,
     volume24hUsd: montra?.volume24hUsd ?? dex?.volume24hUsd ?? null,
-    priceUsd: montra?.priceUsd ?? dex?.priceUsd ?? null,
+    priceUsd,
     holdersMontra: montra?.holders ?? null,
     launchedAt,
     creator,
@@ -520,6 +600,8 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
     freshTop5,
     topWallets,
     firstBuyBuckets,
+    trades,
+    website: { url: websiteUrl, status: await websiteStatusPromise },
     score,
     verdict,
     reasons,

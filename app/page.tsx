@@ -7,6 +7,7 @@ const SAMPLES = [
   { label: "LONGCAT", address: "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6" },
   { label: "HYPEBALL", address: "0xe7d7fdac5f728a7bdfe7049a07dacebb2b33e8a1" },
   { label: "UNSEEN", address: "0x6d1523348ad84210ee51d08676618ff5dd2b2819" },
+  { label: "SHOR", address: "0x1120487d1965631e4197a436943a597a237aac83" },
 ];
 
 const SCAN_STEPS = [
@@ -20,6 +21,137 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const fmtUsd = (n: number | null) =>
   n == null ? "—" : "$" + Math.round(n).toLocaleString("en-US");
 const fmtNum = (n: number) => n.toLocaleString("en-US");
+const fmtCompact = (n: number) => {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return n.toFixed(2);
+};
+const age = (ts: number | null) => {
+  if (!ts) return "—";
+  const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+};
+
+interface FeedItem {
+  address: string;
+  name: string | null;
+  symbol: string | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  launchedAt: number | null;
+}
+
+function LiveFeed({ onCheck }: { onCheck: (address: string) => void }) {
+  const [items, setItems] = useState<FeedItem[]>([]);
+  const [source, setSource] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function load(first = false) {
+    if (first) setLoading(true);
+    else setRefreshing(true);
+    setError(false);
+    try {
+      const res = await fetch("/api/feed");
+      const j = (await res.json()) as { items?: FeedItem[]; source?: string };
+      setItems(j.items ?? []);
+      setSource(j.source ?? null);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }
+  useEffect(() => {
+    load(true);
+  }, []);
+
+  return (
+    <section id="live" className="scroll-mt-24 border-t border-neutral-100 py-16">
+      <Reveal>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="font-mono text-sm text-neutral-400">
+              <span className="text-neutral-300">Live</span> on Elysium
+            </p>
+            <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
+              Fresh launches, scored in one tap.
+            </h2>
+            <p className="mt-3 max-w-xl text-lg leading-relaxed text-neutral-500">
+              Newest tokens on Elysium. Tap Check to run the full flow scan — same engine, same verdict.
+            </p>
+          </div>
+          <button
+            onClick={() => load()}
+            disabled={refreshing}
+            className="rounded-full border border-neutral-300 px-4 py-2 text-sm font-semibold transition hover:border-black active:scale-[0.97] disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
+        {loading ? (
+          <div className="mt-8 rounded-3xl border border-neutral-200 p-6 font-mono text-sm text-neutral-400">
+            Loading fresh launches…
+          </div>
+        ) : error ? (
+          <div className="mt-8 rounded-3xl border border-neutral-200 p-6 text-sm text-neutral-500">
+            Feed is down right now — the checker above still works.
+          </div>
+        ) : items.length === 0 ? (
+          <div className="mt-8 rounded-3xl border border-neutral-200 p-6 text-sm text-neutral-500">
+            No fresh launches found — try Refresh.
+          </div>
+        ) : (
+          <div className="mt-8 overflow-x-auto rounded-3xl border border-neutral-200">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-neutral-100 bg-neutral-50 font-mono text-[11px] uppercase tracking-wide text-neutral-400">
+                  <th className="px-5 py-3 font-medium">Token</th>
+                  <th className="px-5 py-3 font-medium">Market cap</th>
+                  <th className="px-5 py-3 font-medium">24h vol</th>
+                  <th className="px-5 py-3 font-medium">Launched</th>
+                  <th className="px-5 py-3 font-medium" />
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((it) => (
+                  <tr key={it.address} className="border-b border-neutral-50 transition-colors last:border-0 hover:bg-neutral-50">
+                    <td className="px-5 py-3">
+                      <span className="font-bold">{it.name ?? "Unknown"}</span>{" "}
+                      <span className="font-mono text-xs text-neutral-400">${it.symbol ?? "—"}</span>
+                      <div className="font-mono text-[11px] text-neutral-400">{short(it.address)}</div>
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs">{fmtUsd(it.marketCapUsd)}</td>
+                    <td className="px-5 py-3 font-mono text-xs">{fmtUsd(it.volume24hUsd)}</td>
+                    <td className="px-5 py-3 font-mono text-xs">{age(it.launchedAt)}</td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        onClick={() => onCheck(it.address)}
+                        className="rounded-full bg-black px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 active:scale-95"
+                      >
+                        Check →
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {source && (
+          <p className="mt-3 font-mono text-xs text-neutral-400">
+            Feed via {source === "montra" ? "Montra" : "DexScreener"} · cached 5 min
+          </p>
+        )}
+      </Reveal>
+    </section>
+  );
+}
 
 function Logo({ size = 36 }: { size?: number }) {
   return (
@@ -216,6 +348,35 @@ function ResultCard({ r }: { r: CheckResult }) {
         />
       </div>
 
+      <div className="border-t border-neutral-100 px-6 py-4 sm:px-8">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="font-bold tracking-tight">Website</span>
+          {r.website.url ? (
+            <>
+              <a
+                href={r.website.url}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-xs text-neutral-600 underline decoration-neutral-300 underline-offset-2 hover:text-black"
+              >
+                {r.website.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+              </a>
+              {r.website.status === "live" ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-bold text-green-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" /> loads
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> couldn&apos;t verify
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-sm text-neutral-500">No website linked — pure meme or unverified. Display only, never scored.</span>
+          )}
+        </div>
+      </div>
+
       <div className="border-t border-neutral-100 px-6 py-6 sm:px-8">
         <h4 className="text-sm font-bold tracking-tight">Top wallets by volume</h4>
         <p className="mt-0.5 text-xs text-neutral-500">
@@ -262,6 +423,53 @@ function ResultCard({ r }: { r: CheckResult }) {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div className="border-t border-neutral-100 px-6 py-6 sm:px-8">
+        <h4 className="text-sm font-bold tracking-tight">Recent trades</h4>
+        <p className="mt-0.5 text-xs text-neutral-500">
+          Latest pool trades from the same Transfer logs. USD is an estimate at the current price.
+        </p>
+        {r.trades.length === 0 ? (
+          <p className="mt-4 text-sm text-neutral-500">No pool trades in the scanned window.</p>
+        ) : (
+          <div className="mt-4 max-h-80 overflow-y-auto">
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <thead className="sticky top-0 bg-white">
+                <tr className="border-b border-neutral-100 font-mono text-[11px] uppercase tracking-wide text-neutral-400">
+                  <th className="pb-2 font-medium">Block</th>
+                  <th className="pb-2 font-medium">Side</th>
+                  <th className="pb-2 font-medium">Amount</th>
+                  <th className="pb-2 font-medium">USD</th>
+                  <th className="pb-2 font-medium">Wallet</th>
+                  <th className="pb-2 font-medium">Signal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {r.trades.map((t, i) => (
+                  <tr key={`${t.block}-${i}`} className="border-b border-neutral-50 last:border-0 hover:bg-neutral-50">
+                    <td className="py-2 pr-2 font-mono text-xs">{fmtNum(t.block)}</td>
+                    <td className={`py-2 font-mono text-xs font-bold ${t.side === "BUY" ? "text-green-600" : "text-red-600"}`}>
+                      {t.side}
+                    </td>
+                    <td className="py-2 font-mono text-xs">{fmtCompact(t.amountTokens)}</td>
+                    <td className="py-2 font-mono text-xs">{t.usd != null ? `$${fmtCompact(t.usd)}` : "—"}</td>
+                    <td className="py-2 font-mono text-xs">{short(t.wallet)}</td>
+                    <td className="py-2">
+                      {t.tag === "CREATOR" ? (
+                        <span className="rounded bg-[#ff2e88]/10 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#ff2e88]">CREATOR</span>
+                      ) : t.tag === "FLIP-DUMP" ? (
+                        <span className="rounded bg-red-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-red-600">FLIP-DUMP</span>
+                      ) : (
+                        <span className="text-neutral-300">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="border-t border-neutral-100 px-6 py-6 sm:px-8">
@@ -337,6 +545,7 @@ export default function Home() {
             <span className="text-lg font-bold tracking-tight">Bundle Checker</span>
           </a>
           <nav className="hidden items-center gap-7 text-sm font-medium text-neutral-500 md:flex">
+            <a href="#live" className="hover:text-neutral-900">Live launches</a>
             <a href="#how" className="hover:text-neutral-900">How it works</a>
             <a href="#signals" className="hover:text-neutral-900">What we check</a>
           </nav>
@@ -429,6 +638,14 @@ export default function Home() {
           {result && <ResultCard r={result} />}
         </section>
 
+        <LiveFeed
+          onCheck={(addr) => {
+            setAddress(addr);
+            run(addr);
+            document.getElementById("check")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        />
+
         {/* 01 How it works */}
         <section id="how" className="scroll-mt-24 border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
           <Reveal>
@@ -508,7 +725,7 @@ export default function Home() {
               </h2>
               <ul className="mt-6 space-y-3 text-lg leading-relaxed text-neutral-500">
                 <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Funding-source clustering — tracing where each top wallet got its first HYPE. That&apos;s v2.</li>
-                <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Whether the project&apos;s app actually opens. On-chain only, for now.</li>
+                <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Whether the project&apos;s app actually works beyond loading — we check the linked site loads, we don&apos;t audit the app.</li>
                 <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Scores are evidence, not advice. A CLEAN score doesn&apos;t mean safe — it means no bundle signal in the flow.</li>
               </ul>
             </div>
