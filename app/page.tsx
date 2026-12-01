@@ -166,6 +166,8 @@ function ResultCard({ r }: { r: CheckResult }) {
                   <td className="py-2.5 pr-2 font-mono text-xs">
                     {w.address === r.creator ? (
                       <span className="rounded bg-[#ff2e88]/10 px-1.5 py-0.5 font-bold text-[#ff2e88]">CREATOR</span>
+                    ) : w.address === r.launchWhale ? (
+                      <span className="rounded bg-red-50 px-1.5 py-0.5 font-bold text-red-600">WHALE</span>
                     ) : null}{" "}
                     {short(w.address)}
                   </td>
@@ -175,6 +177,10 @@ function ResultCard({ r }: { r: CheckResult }) {
                   <td className="py-2.5">
                     {w.roundTripped ? (
                       <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-600">flipped all</span>
+                    ) : w.balanceTokens <= 0 && (w.buyTokens > 0 || w.sellTokens > 0) ? (
+                      <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-600">sold all</span>
+                    ) : w.sellTokens > 0 ? (
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">partially sold</span>
                     ) : (
                       <span className="rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-bold text-green-700">holding</span>
                     )}
@@ -371,7 +377,7 @@ export default function Home() {
             <span className="text-neutral-300">02</span> What we check
           </p>
           <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            Seven signals. Zero vibes.
+            Eight signals. Zero vibes.
           </h2>
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[
@@ -379,6 +385,7 @@ export default function Home() {
               { color: "bg-blue-500", title: "Top 5 volume share", weight: "20 pts", body: "How much of all buy + sell flow ran through just 5 wallets. Concentration is the bundle's fingerprint." },
               { color: "bg-teal-500", title: "Round-trip rate", weight: "20 pts", body: "Share of buyers who sold ~everything they bought. Real holders hold; flippers round-trip." },
               { color: "bg-red-500", title: "Creator launch trade", weight: "15 pts", body: "Did the creator buy at the launch block and dump it? The single most damning signal we found." },
+              { color: "bg-red-500", title: "Launch-whale dump", weight: "7 pts", body: "A non-creator whale bought ≥1% of supply at the launch block and dumped it all. Same shape as a creator dump, weaker weight." },
               { color: "bg-amber-500", title: "Early-buyer burst", weight: "10 pts", body: "Share of buyers arriving in the first 400 blocks. A wall on the left means scanners and bots." },
               { color: "bg-neutral-900", title: "Same-block clusters", weight: "10 pts", body: "Most buys landing in one block. Coordinated wallets enter together." },
               { color: "bg-neutral-900", title: "Identical buy sizes", weight: "5 pts", body: "The same amount bought over and over. Humans vary; scripts don't." },

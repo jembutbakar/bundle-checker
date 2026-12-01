@@ -19,6 +19,7 @@ export interface WalletRow {
   address: string;
   buyTokens: number;
   sellTokens: number;
+  balanceTokens: number;
   buyCount: number;
   sellCount: number;
   firstBuyBlock: number | null;
@@ -37,6 +38,9 @@ export interface CheckResult {
   launchedAt: number | null;
   creator: string | null;
   creatorSource: "montra" | "onchain" | null;
+  launchWhale: string | null;
+  launchWhaleDumped: boolean;
+  launchWhaleBuySharePct: number;
   metaSource: "montra" | "dexscreener" | "onchain" | "estimated";
   scannedBlocks: { from: number; to: number; logs: number };
   holdersNow: number;
@@ -202,6 +206,8 @@ interface Log {
   topics: string[];
   data: string;
   blockNumber: string;
+  transactionHash: string;
+  logIndex: string;
 }
 
 async function scanLogs(address: string, from: number, to: number): Promise<Log[]> {
@@ -328,44 +334,70 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
       ? Math.min(...logs.map((l) => parseInt(l.blockNumber, 16)))
       : from + 2000;
 
-  // Creator: Montra when it works. Fallback is pure flow: the largest wallet
-  // that bought within the launch window and dumped ≥95% of it. On HYPEBALL
-  // that picks the real creator (0xf2da…) without any metadata — the creator
-  // IS the launch-block dumper. Labelled "inferred" in the UI because the
-  // address is not confirmed by Montra.
+  // Creator, confirmed — never guessed from buy size. Order:
+  // 1) Montra's own creator field when it works.
+  // 2) The sender of the LAUNCH transaction (the tx of the first Transfer
+  //    log). For Montra launches the creator submits the launch tx
+  //    themselves, so tx.from IS the creator — verified on HYPEBALL
+  //    (0xf2da…, matches Montra) and on SHOR (0x021e…, GMGN agrees the
+  //    creator never dumped). A contract sender means a launcher contract,
+  //    not a person — then creator stays unknown.
+  // The old fallback (largest launch-window buyer) is DEAD: it crowned a
+  // whale sniper as creator — SHOR's 0x1a8d… bought 11.9% of supply at
+  // launch and dumped it all, while the real creator bought 0.3% and holds.
   let creator = (montra?.creator ?? montra?.recipient ?? null)?.toLowerCase() ?? null;
   let creatorSource: CheckResult["creatorSource"] = creator ? "montra" : null;
-  if (!creator) {
-    // Size gate: a launch-window buyer only counts as creator-like if they
-    // moved >=1% of supply. Without it, any small sniper that aped block 0
-    // and dumped would steal the +15 (LONGCAT's 0x2894… is a sniper, not the
-    // creator — its buy is far below 1% of supply).
-    const minCreatorBuy = supply / 100n;
-    const windowBuyers = [...firstBuy.entries()].filter(([, blk]) => blk <= launchBlock + 100);
-    const byBuyDesc = (a: [string, number], b: [string, number]) => {
-      const bv = (x: [string, number]) => buyVol.get(x[0]) ?? 0n;
-      return bv(b) > bv(a) ? 1 : -1;
-    };
-    const dumpers = windowBuyers
-      .filter(([a]) => {
-        const b = buyVol.get(a) ?? 0n;
-        const s = sellVol.get(a) ?? 0n;
-        return b >= minCreatorBuy && s * 100n >= b * 95n;
-      })
-      .sort(byBuyDesc);
-    const bigBuyers = windowBuyers.filter(([a]) => (buyVol.get(a) ?? 0n) >= minCreatorBuy).sort(byBuyDesc);
-    const pick = dumpers[0] ?? bigBuyers[0];
-    if (pick) {
-      creator = pick[0];
-      creatorSource = "onchain";
+  if (!creator && logs.length > 0) {
+    const sorted = [...logs].sort((a, b) => {
+      const ba = parseInt(a.blockNumber, 16);
+      const bb = parseInt(b.blockNumber, 16);
+      if (ba !== bb) return ba - bb;
+      return parseInt(a.logIndex, 16) - parseInt(b.logIndex, 16);
+    });
+    const firstLog = sorted[0];
+    const tx = await rpc<{ from?: string } | null>("eth_getTransactionByHash", [firstLog.transactionHash], 8000).catch(
+      () => null,
+    );
+    if (tx?.from) {
+      const sender = tx.from.toLowerCase();
+      const code = await rpc<string>("eth_getCode", [sender, "latest"], 8000).catch(() => "0x");
+      if (code === "0x" && sender !== POOLMGR && sender !== BURN) {
+        creator = sender;
+        creatorSource = "onchain";
+      }
     }
   }
+  // Size gate for the creator signals: a buy below 1% of supply is noise,
+  // not a creator trade (SHOR's real creator bought 0.3% and holds).
+  const minCreatorBuy = supply / 100n;
   const creatorBuy = creator ? buyVol.get(creator) ?? 0n : 0n;
   const creatorSell = creator ? sellVol.get(creator) ?? 0n : 0n;
-  const creatorBought = creatorBuy > 0n;
+  const creatorBought = creatorBuy >= minCreatorBuy;
   const creatorFirstBuy = creator ? firstBuy.get(creator) : undefined;
   const creatorTradedLaunch =
     creatorBought && creatorFirstBuy !== undefined && creatorFirstBuy <= launchBlock + 100 && creatorSell * 100n >= creatorBuy * 95n;
+
+  // Launch whale — separate signal, weaker weight, never called "creator".
+  // Largest launch-window buyer (>=1% of supply, not the creator) that
+  // dumped >=95% of what it bought.
+  const byBuyDesc = (a: [string, number], b: [string, number]) => {
+    const bv = (x: [string, number]) => buyVol.get(x[0]) ?? 0n;
+    return bv(b) > bv(a) ? 1 : -1;
+  };
+  const windowBuyers = [...firstBuy.entries()].filter(([, blk]) => blk <= launchBlock + 100);
+  const whaleDumpers = windowBuyers
+    .filter(([a]) => {
+      if (a === creator) return false;
+      const b = buyVol.get(a) ?? 0n;
+      const s = sellVol.get(a) ?? 0n;
+      return b >= minCreatorBuy && s * 100n >= b * 95n;
+    })
+    .sort(byBuyDesc);
+  const launchWhale = whaleDumpers[0]?.[0] ?? null;
+  const launchWhaleDumped = launchWhale !== null;
+  const launchWhaleBuySharePct = launchWhale
+    ? fmt((Number(buyVol.get(launchWhale) ?? 0n) / Number(supply)) * 100)
+    : 0;
 
   let early = 0;
   for (const blk of firstBuy.values()) if (blk <= launchBlock + 400) early++;
@@ -392,6 +424,7 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
       address: w.a,
       buyTokens: Number(b) / 1e18,
       sellTokens: Number(s) / 1e18,
+      balanceTokens: Number(balances.get(w.a) ?? 0n) / 1e18,
       buyCount: buyN.get(w.a) ?? 0,
       sellCount: sellN.get(w.a) ?? 0,
       firstBuyBlock: firstBuy.get(w.a) ?? null,
@@ -424,6 +457,7 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
   score += Math.min(20, roundTripRatePct * 0.25);
   if (creatorTradedLaunch) score += 15;
   else if (creatorBought) score += 7;
+  if (launchWhaleDumped) score += 7;
   score += Math.min(10, earlyBuyerPct * 0.2);
   if (maxSameBlockBuys >= 8) score += 10;
   else if (maxSameBlockBuys >= 5) score += 6;
@@ -440,14 +474,13 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
   if (creatorTradedLaunch)
     reasons.push(
       creatorSource === "onchain"
-        ? "A wallet bought at the launch block and dumped it all — creator address inferred from the flow (Montra metadata unavailable)."
+        ? "The creator (launch-transaction sender) bought at the launch block and dumped it all."
         : "The creator bought at the launch block and dumped it all.",
     );
-  else if (creatorBought)
+  else if (creatorBought) reasons.push("The creator traded their own launch.");
+  if (launchWhaleDumped && launchWhale)
     reasons.push(
-      creatorSource === "onchain"
-        ? "The largest launch-block buyer traded their own launch (creator inferred from the flow)."
-        : "The creator traded their own launch.",
+      `A whale bought ${launchWhaleBuySharePct.toFixed(1)}% of supply at the launch block and dumped it all — not the creator, but the same shape.`,
     );
   if (earlyBuyerPct >= 40) reasons.push(`${earlyBuyerPct.toFixed(0)}% of buyers arrived in the first 400 blocks — scanner/bot flow.`);
   if (maxSameBlockBuys >= 5) reasons.push(`${maxSameBlockBuys} buys landed in a single block — coordinated entry.`);
@@ -467,6 +500,9 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
     launchedAt,
     creator,
     creatorSource,
+    launchWhale,
+    launchWhaleDumped,
+    launchWhaleBuySharePct,
     metaSource,
     scannedBlocks: { from, to: latest, logs: logs.length },
     holdersNow,
