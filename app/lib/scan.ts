@@ -6,11 +6,12 @@
 
 const RPC = "https://rpc.elysium.kinetiq.xyz";
 const MONTRA_API = "https://montraxyz.com/api/tokens?search=";
+const DEX_API = "https://api.dexscreener.com/latest/dex/tokens/";
 const POOLMGR = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1";
 const BURN = "0x0000000000000000000000000000000000000000";
 const TRANSFER_TOPIC =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const BLOCK_MS = 123; // measured on Elysium, 1 Dec 2026
+const BLOCK_MS = 100; // rough estimate only — window start now uses binary search
 const CHUNK = 50_000;
 const CONCURRENCY = 5;
 
@@ -35,7 +36,8 @@ export interface CheckResult {
   holdersMontra: number | null;
   launchedAt: number | null;
   creator: string | null;
-  metaSource: "montra" | "estimated";
+  creatorSource: "montra" | "onchain" | null;
+  metaSource: "montra" | "dexscreener" | "onchain" | "estimated";
   scannedBlocks: { from: number; to: number; logs: number };
   holdersNow: number;
   top10ExPoolSharePct: number;
@@ -101,6 +103,101 @@ async function getMontra(address: string): Promise<MontraToken | null> {
   }
 }
 
+interface DexToken {
+  name?: string;
+  symbol?: string;
+  priceUsd?: number;
+  marketCapUsd?: number;
+  volume24hUsd?: number;
+  pairCreatedAt?: number;
+}
+
+// DexScreener tracks Elysium (chainId "elysium") — the working fallback now
+// that Montra's API 403s from both the VM and Vercel. Gives name, symbol,
+// price, market cap and 24h volume, plus pairCreatedAt as a launch-time proxy.
+async function getDex(address: string): Promise<DexToken | null> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    const res = await fetch(DEX_API + address, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const j = (await res.json()) as {
+      pairs?: {
+        chainId?: string;
+        baseToken?: { name?: string; symbol?: string };
+        priceUsd?: string;
+        marketCap?: number;
+        fdv?: number;
+        volume?: { h24?: number };
+        pairCreatedAt?: number;
+      }[];
+    };
+    const pair = j.pairs?.find((p) => p.chainId === "elysium") ?? j.pairs?.[0];
+    if (!pair) return null;
+    return {
+      name: pair.baseToken?.name,
+      symbol: pair.baseToken?.symbol,
+      priceUsd: pair.priceUsd ? parseFloat(pair.priceUsd) : undefined,
+      marketCapUsd: pair.marketCap ?? pair.fdv,
+      volume24hUsd: pair.volume?.h24,
+      pairCreatedAt: pair.pairCreatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Last-resort name/symbol straight from the token contract itself.
+// Handles both ABI string returns and bytes32 returns.
+function decodeStringResult(hex: string): string | null {
+  try {
+    if (!hex || hex === "0x") return null;
+    const b = Buffer.from(hex.slice(2), "hex");
+    if (b.length >= 64 && b.readUInt32BE(28) === 32) {
+      const len = b.readUInt32BE(60);
+      if (len > 0 && len < 256 && b.length >= 64 + len) {
+        return b.subarray(64, 64 + len).toString("utf8").replace(/\0+$/, "") || null;
+      }
+    }
+    // bytes32 fallback
+    const s = b.toString("utf8").replace(/\0+$/, "").trim();
+    return s.length > 0 && s.length <= 64 ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getOnchainName(address: string): Promise<{ name: string | null; symbol: string | null }> {
+  const [nameHex, symHex] = await Promise.all([
+    rpc<string>("eth_call", [{ to: address, data: "0x06fdde03" }, "latest"], 8000).catch(() => "0x"),
+    rpc<string>("eth_call", [{ to: address, data: "0x95d89b41" }, "latest"], 8000).catch(() => "0x"),
+  ]);
+  return { name: decodeStringResult(nameHex), symbol: decodeStringResult(symHex) };
+}
+
+// Find the largest block whose timestamp is <= tsMs, by binary search.
+// Time->block math with a fixed BLOCK_MS drifts badly (measured 1 Dec: the
+// real rate over one hour was ~100ms/block, not 123 — a 12-minute error that
+// put HYPEBALL's window AFTER its whole launch flow). Binary search costs
+// ~16 cheap calls and is always right.
+async function findBlockAtOrBefore(tsMs: number, latest: number): Promise<number> {
+  const est = latest - Math.ceil((Date.now() - tsMs) / BLOCK_MS);
+  let lo = Math.max(0, est - 30_000);
+  let hi = Math.min(latest, est + 30_000);
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi + 1) / 2);
+    const b = await rpc<{ timestamp: string }>("eth_getBlockByNumber", ["0x" + mid.toString(16), false], 8000);
+    const t = parseInt(b.timestamp, 16) * 1000;
+    if (t <= tsMs) lo = mid;
+    else hi = mid - 1;
+  }
+  // If the whole bound still sits after the launch, pad backwards generously.
+  const b = await rpc<{ timestamp: string }>("eth_getBlockByNumber", ["0x" + lo.toString(16), false], 8000);
+  if (parseInt(b.timestamp, 16) * 1000 > tsMs) return Math.max(0, lo - 30_000);
+  return lo;
+}
+
 interface Log {
   topics: string[];
   data: string;
@@ -131,20 +228,27 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
   const address = rawAddress.toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(address)) throw new Error("Invalid contract address");
 
-  const [montra, latestHex] = await Promise.all([
+  const [montra, dex, latestHex] = await Promise.all([
     getMontra(address),
+    getDex(address),
     rpc<string>("eth_blockNumber", []),
   ]);
+  // On-chain name/symbol only if BOTH APIs failed to name the token.
+  const onchain =
+    !montra?.name && !dex?.name ? await getOnchainName(address) : { name: null, symbol: null };
   const latest = parseInt(latestHex, 16);
-  const latestBlock = await rpc<{ timestamp: string }>("eth_getBlockByNumber", ["latest", false]);
-  const latestTsMs = parseInt(latestBlock.timestamp, 16) * 1000;
 
+  const launchedAt = montra?.launchedAt ?? dex?.pairCreatedAt ?? null;
   let from: number;
-  let metaSource: "montra" | "estimated" = "montra";
-  if (montra?.launchedAt) {
-    from = Math.max(0, latest - Math.ceil((latestTsMs - montra.launchedAt) / BLOCK_MS) - 2000);
+  let metaSource: CheckResult["metaSource"] = "estimated";
+  if (launchedAt) {
+    metaSource = montra?.launchedAt ? "montra" : "dexscreener";
+    const launchBlockEst = await findBlockAtOrBefore(launchedAt, latest);
+    from = Math.max(0, launchBlockEst - 500);
+  } else if (onchain.name) {
+    metaSource = "onchain";
+    from = Math.max(0, latest - 150_000); // ~5h of blocks
   } else {
-    metaSource = "estimated";
     from = Math.max(0, latest - 150_000); // ~5h of blocks
   }
 
@@ -224,7 +328,38 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
       ? Math.min(...logs.map((l) => parseInt(l.blockNumber, 16)))
       : from + 2000;
 
-  const creator = (montra?.creator ?? montra?.recipient ?? null)?.toLowerCase() ?? null;
+  // Creator: Montra when it works. Fallback is pure flow: the largest wallet
+  // that bought within the launch window and dumped ≥95% of it. On HYPEBALL
+  // that picks the real creator (0xf2da…) without any metadata — the creator
+  // IS the launch-block dumper. Labelled "inferred" in the UI because the
+  // address is not confirmed by Montra.
+  let creator = (montra?.creator ?? montra?.recipient ?? null)?.toLowerCase() ?? null;
+  let creatorSource: CheckResult["creatorSource"] = creator ? "montra" : null;
+  if (!creator) {
+    // Size gate: a launch-window buyer only counts as creator-like if they
+    // moved >=1% of supply. Without it, any small sniper that aped block 0
+    // and dumped would steal the +15 (LONGCAT's 0x2894… is a sniper, not the
+    // creator — its buy is far below 1% of supply).
+    const minCreatorBuy = supply / 100n;
+    const windowBuyers = [...firstBuy.entries()].filter(([, blk]) => blk <= launchBlock + 100);
+    const byBuyDesc = (a: [string, number], b: [string, number]) => {
+      const bv = (x: [string, number]) => buyVol.get(x[0]) ?? 0n;
+      return bv(b) > bv(a) ? 1 : -1;
+    };
+    const dumpers = windowBuyers
+      .filter(([a]) => {
+        const b = buyVol.get(a) ?? 0n;
+        const s = sellVol.get(a) ?? 0n;
+        return b >= minCreatorBuy && s * 100n >= b * 95n;
+      })
+      .sort(byBuyDesc);
+    const bigBuyers = windowBuyers.filter(([a]) => (buyVol.get(a) ?? 0n) >= minCreatorBuy).sort(byBuyDesc);
+    const pick = dumpers[0] ?? bigBuyers[0];
+    if (pick) {
+      creator = pick[0];
+      creatorSource = "onchain";
+    }
+  }
   const creatorBuy = creator ? buyVol.get(creator) ?? 0n : 0n;
   const creatorSell = creator ? sellVol.get(creator) ?? 0n : 0n;
   const creatorBought = creatorBuy > 0n;
@@ -302,8 +437,18 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
   const reasons: string[] = [];
   if (top5VolSharePct >= 40) reasons.push(`Top 5 wallets drove ${top5VolSharePct.toFixed(0)}% of all volume — flow is concentrated, not broad.`);
   if (roundTripRatePct >= 70) reasons.push(`${roundTripRatePct.toFixed(0)}% of buyers sold everything they bought — classic flip, nobody is holding.`);
-  if (creatorTradedLaunch) reasons.push("The creator bought at the launch block and dumped it all.");
-  else if (creatorBought) reasons.push("The creator traded their own launch.");
+  if (creatorTradedLaunch)
+    reasons.push(
+      creatorSource === "onchain"
+        ? "A wallet bought at the launch block and dumped it all — creator address inferred from the flow (Montra metadata unavailable)."
+        : "The creator bought at the launch block and dumped it all.",
+    );
+  else if (creatorBought)
+    reasons.push(
+      creatorSource === "onchain"
+        ? "The largest launch-block buyer traded their own launch (creator inferred from the flow)."
+        : "The creator traded their own launch.",
+    );
   if (earlyBuyerPct >= 40) reasons.push(`${earlyBuyerPct.toFixed(0)}% of buyers arrived in the first 400 blocks — scanner/bot flow.`);
   if (maxSameBlockBuys >= 5) reasons.push(`${maxSameBlockBuys} buys landed in a single block — coordinated entry.`);
   if (topIdenticalAmountCount >= 3) reasons.push(`The same buy size repeated ${topIdenticalAmountCount} times — scripted sizing.`);
@@ -313,14 +458,15 @@ export async function checkToken(rawAddress: string): Promise<CheckResult> {
 
   return {
     address,
-    name: montra?.name ?? null,
-    symbol: montra?.symbol ?? null,
-    marketCapUsd: montra?.marketCapUsd ?? null,
-    volume24hUsd: montra?.volume24hUsd ?? null,
-    priceUsd: montra?.priceUsd ?? null,
+    name: montra?.name ?? dex?.name ?? onchain.name,
+    symbol: montra?.symbol ?? dex?.symbol ?? onchain.symbol,
+    marketCapUsd: montra?.marketCapUsd ?? dex?.marketCapUsd ?? null,
+    volume24hUsd: montra?.volume24hUsd ?? dex?.volume24hUsd ?? null,
+    priceUsd: montra?.priceUsd ?? dex?.priceUsd ?? null,
     holdersMontra: montra?.holders ?? null,
-    launchedAt: montra?.launchedAt ?? null,
+    launchedAt,
     creator,
+    creatorSource,
     metaSource,
     scannedBlocks: { from, to: latest, logs: logs.length },
     holdersNow,

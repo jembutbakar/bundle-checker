@@ -10,7 +10,7 @@ const SAMPLES = [
 ];
 
 const SCAN_STEPS = [
-  "Reading Montra metadata…",
+  "Reading metadata — Montra, DexScreener, on-chain…",
   "Scanning Transfer logs from the launch block…",
   "Mapping holders and per-wallet volume…",
   "Scoring the flow…",
@@ -115,7 +115,7 @@ function ResultCard({ r }: { r: CheckResult }) {
           <span>
             blocks {fmtNum(r.scannedBlocks.from)}–{fmtNum(r.scannedBlocks.to)}
           </span>
-          {r.metaSource === "estimated" && <span className="text-amber-600">launch block estimated</span>}
+          {r.metaSource !== "montra" && <span className="text-amber-600">launch block estimated</span>}
         </div>
       </div>
 
@@ -140,7 +140,7 @@ function ResultCard({ r }: { r: CheckResult }) {
         <Metric
           label="Creator"
           value={r.creatorTradedLaunch ? "DUMPED" : r.creatorBought ? "TRADED" : "CLEAN"}
-          sub={r.creator ? short(r.creator) : "unknown"}
+          sub={r.creator ? `${short(r.creator)}${r.creatorSource === "onchain" ? " · inferred" : ""}` : "unknown"}
         />
       </div>
 
@@ -273,7 +273,7 @@ export default function Home() {
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-5">
         {/* Hero */}
-        <section id="check" className="pb-10 pt-16 text-center sm:pt-20">
+        <section id="check" className="scroll-mt-24 pb-10 pt-16 text-center sm:pt-20">
           <span className="inline-flex items-center gap-2 rounded-full bg-neutral-100 px-3.5 py-1.5 text-xs font-semibold text-neutral-600">
             <span className="h-2 w-2 rounded-full bg-green-500" />
             Live on Elysium · reads the chain, not the timeline
@@ -341,7 +341,7 @@ export default function Home() {
         </section>
 
         {/* 01 How it works */}
-        <section id="how" className="border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
+        <section id="how" className="scroll-mt-24 border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
           <p className="font-mono text-sm text-neutral-400">
             <span className="text-neutral-300">01</span> How it works
           </p>
@@ -350,7 +350,7 @@ export default function Home() {
           </h2>
           <div className="mt-10 grid gap-4 md:grid-cols-3">
             {[
-              { n: "1", title: "Paste the address", body: "Any token launched on Montra. We find its launch block from Montra's own metadata — no manual block numbers." },
+              { n: "1", title: "Paste the address", body: "Any token launched on Montra. We find its launch window from Montra or DexScreener metadata — or estimate it from the first Transfer on-chain when both are down." },
               { n: "2", title: "We read every Transfer", body: "Chunked eth_getLogs from the launch block to latest, straight from the Elysium RPC. Holder map, per-wallet volume, first-buy timing — all from raw logs." },
               { n: "3", title: "You get a verdict", body: "CLEAN, WATCH or BUNDLED, with a 0–100 score and the exact reasons. Every number on the page traces back to a log you can verify." },
             ].map((c) => (
@@ -366,7 +366,7 @@ export default function Home() {
         </section>
 
         {/* 02 What we check */}
-        <section id="signals" className="border-t border-neutral-100 py-20">
+        <section id="signals" className="scroll-mt-24 border-t border-neutral-100 py-20">
           <p className="font-mono text-sm text-neutral-400">
             <span className="text-neutral-300">02</span> What we check
           </p>
@@ -398,7 +398,7 @@ export default function Home() {
         </section>
 
         {/* 03 Case study */}
-        <section id="case" className="border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
+        <section id="case" className="scroll-mt-24 border-t border-neutral-100 bg-[#faf8f5] py-20 rounded-3xl px-6 sm:px-10 my-8">
           <p className="font-mono text-sm text-neutral-400">
             <span className="text-neutral-300">03</span> Case study
           </p>
@@ -409,6 +409,10 @@ export default function Home() {
             A real hook contract, serious docs, $9.3K of volume in ten minutes — and a holder snapshot that
             showed nothing wrong. The flow told the truth: the creator bought at the launch block and dumped
             it, 52 of 54 buyers sold everything, and the top 5 wallets drove 51% of volume.
+          </p>
+          <p className="mt-3 max-w-2xl font-mono text-xs leading-relaxed text-neutral-400">
+            Numbers below are from our manual deep-dive on 1 Dec 2026 — run the check above and the live
+            scan reads the same flow straight from the chain.
           </p>
           <div className="mt-8 grid gap-4 sm:grid-cols-4">
             {[
@@ -439,18 +443,43 @@ export default function Home() {
         </section>
 
         {/* Limits */}
-        <section className="border-t border-neutral-100 py-20">
-          <p className="font-mono text-sm text-neutral-400">
-            <span className="text-neutral-300">04</span> Limits
-          </p>
-          <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
-            What it can&apos;t see — yet.
-          </h2>
-          <ul className="mt-6 max-w-2xl space-y-3 text-lg leading-relaxed text-neutral-500">
-            <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Funding-source clustering — tracing where each top wallet got its first HYPE. That&apos;s v2.</li>
-            <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Whether the project&apos;s app actually opens. On-chain only, for now.</li>
-            <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Scores are evidence, not advice. A CLEAN score doesn&apos;t mean safe — it means no bundle signal in the flow.</li>
-          </ul>
+        <section className="scroll-mt-24 border-t border-neutral-100 py-20">
+          <div className="grid gap-10 lg:grid-cols-2 lg:items-start">
+            <div>
+              <p className="font-mono text-sm text-neutral-400">
+                <span className="text-neutral-300">04</span> Limits
+              </p>
+              <h2 className="mt-3 max-w-2xl text-4xl font-bold leading-tight tracking-tight sm:text-5xl">
+                What it can&apos;t see — yet.
+              </h2>
+              <ul className="mt-6 space-y-3 text-lg leading-relaxed text-neutral-500">
+                <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Funding-source clustering — tracing where each top wallet got its first HYPE. That&apos;s v2.</li>
+                <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Whether the project&apos;s app actually opens. On-chain only, for now.</li>
+                <li className="flex gap-3"><span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff2e88]" />Scores are evidence, not advice. A CLEAN score doesn&apos;t mean safe — it means no bundle signal in the flow.</li>
+              </ul>
+            </div>
+            <div className="rounded-3xl border border-neutral-200 bg-white p-6 sm:p-8">
+              <h3 className="text-lg font-bold tracking-tight">How to read the score</h3>
+              <div className="mt-5 space-y-4">
+                {[
+                  { badge: "bg-green-600", range: "0 – 29", label: "CLEAN", body: "No strong bundle signal in the flow. Still do your own checks." },
+                  { badge: "bg-amber-500", range: "30 – 59", label: "WATCH", body: "Some bundle smell — concentrated flow, flippers, or a creator trade." },
+                  { badge: "bg-red-600", range: "60 – 100", label: "BUNDLED", body: "Treat as a bundle until the flow proves otherwise." },
+                ].map((r) => (
+                  <div key={r.label} className="flex gap-3">
+                    <span className={`mt-0.5 h-6 shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold text-white ${r.badge}`}>{r.label}</span>
+                    <div>
+                      <div className="font-mono text-xs font-bold text-neutral-900">{r.range}</div>
+                      <p className="mt-0.5 text-sm leading-relaxed text-neutral-500">{r.body}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-5 border-t border-neutral-100 pt-4 font-mono text-xs leading-relaxed text-neutral-400">
+                Every point traces back to a Transfer log you can verify on the Elysium RPC.
+              </p>
+            </div>
+          </div>
         </section>
 
         {/* Closing */}
@@ -470,7 +499,7 @@ export default function Home() {
       <footer className="border-t border-neutral-100">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-5 py-8 text-sm text-neutral-400 sm:flex-row sm:items-center sm:justify-between">
           <span>Bundle Checker — reads public on-chain data from Elysium. Not investment advice.</span>
-          <span className="font-mono text-xs">RPC: rpc.elysium.kinetiq.xyz · Montra metadata</span>
+          <span className="font-mono text-xs">RPC: rpc.elysium.kinetiq.xyz · Metadata: Montra + DexScreener + on-chain</span>
         </div>
       </footer>
     </div>
