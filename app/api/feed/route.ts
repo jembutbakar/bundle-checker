@@ -51,6 +51,8 @@ export async function GET() {
         launchedAt: (x.launchedAt as number | undefined) ?? null,
       };
     }).filter((i) => i.address);
+    // Newest first — the upstream list isn't sorted by launch time.
+    items.sort((a, b) => (b.launchedAt ?? 0) - (a.launchedAt ?? 0));
     if (items.length > 0) {
       cache = { at: Date.now(), data: { source: "montra", items } };
       return NextResponse.json(cache.data);
@@ -95,6 +97,8 @@ export async function GET() {
       launchedAt: (pr?.pairCreatedAt as number | undefined) ?? null,
     };
   });
+  // Newest first — profiles come back in profile order, not launch order.
+  items.sort((a, b) => (b.launchedAt ?? 0) - (a.launchedAt ?? 0));
   cache = { at: Date.now(), data: { source: "dexscreener", items } };
   return NextResponse.json(cache.data);
 }
